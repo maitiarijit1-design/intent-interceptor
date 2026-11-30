@@ -35,7 +35,7 @@ export async function homeProfile(host, { signal } = {}) {
     const seen = new Set();
     const commercial = links.some((l) => /\/(pricing|plans|price|signup|sign-up|demo|contact-sales|get-started|trial|free-trial)(\/|$|\?|-)/i.test(l.url)) || [...ctas].some((c) => /get started|start (for )?free|free trial|try (it )?(for )?free|sign up|demo|sales|pricing|start building|start your project/i.test(c));
     return { host: new URL(finalUrl).hostname.replace(/^www\./, ""), ok: true, commercial, title: t, desc, h1, h2, links: links.filter((l) => !seen.has(l.url) && seen.add(l.url)).slice(0, 400), ctas: [...ctas].slice(0, 20), forms: { count: forms.length, email: emailForms, embeds } };
-  } catch (e) { return { host, ok: false, commercial: false, error: e.message, title: "", desc: "", h1: [], h2: [], links: [], ctas: [], forms: { count: 0, email: 0, embeds: false } }; }
+  } catch (e) { return { host, ok: false, commercial: false, error: e.message, code: e.code, title: "", desc: "", h1: [], h2: [], links: [], ctas: [], forms: { count: 0, email: 0, embeds: false } }; }
 }
 
 /* ================= Seeds ================= */
@@ -186,10 +186,11 @@ export async function resolveVsNames(names, vocab, { signal, ownHost, brand, lim
   const list = uniq(names.map((n) => n.toLowerCase().replace(/[^a-z0-9-]/g, ""))).filter((n) => n.length > 1 && !SKIP.has(n) && n !== brand).slice(0, limit);
   const out = await pool(list, 4, async (n) => {
     for (const tld of ["com", "io", "dev", "tech", "app", "ai", "co"]) {
-      const h = await homeProfile(`${n}.${tld}`, { signal }); if (!h.ok) continue;
+      const h = await homeProfile(`${n}.${tld}`, { signal });
+      if (!h.ok) { if (tld === "com" && (h.code === "BLOCKED" || h.code === "RATE_LIMITED" || h.code === "TIMEOUT")) return { domain: `${n}.com`, score: 2.5, keywords: [`${brand} vs ${n}`], vsHint: true, shared: [], commercial: true, home: h, via: "autocomplete vs (homepage blocks bots)" }; continue; }
       const host = rootOf(h.host); if (host.endsWith(ownHost) || isAggregator(host)) return null;
       const t = new Set(toks(`${h.title} ${h.desc} ${h.h1.join(" ")}`).map(stem)); const shared = [...t].filter((w) => vocab.has(w));
-      if (!toks(`${h.title} ${h.host}`).some((w) => w.includes(n))) continue; // parked or unrelated domain
+      if (!toks(`${h.title} ${h.desc}`).some((w) => w.includes(n))) continue; // parked or unrelated domain: brand name must appear in the page title/description
       return { domain: host, score: 3, keywords: [`${brand} vs ${n}`], vsHint: true, shared, commercial: h.commercial, home: h, via: "autocomplete vs" };
     }
     return null;
