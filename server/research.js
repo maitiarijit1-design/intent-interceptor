@@ -324,7 +324,9 @@ export function buildEcosystem(kws, { brand, category = [], ownDocs = [], ownMag
   const heads = [];
   const prim = usable.filter((k) => k.type === "primary").sort((a, b) => b.demand - a.demand);
   const pushHead = (k) => { const cs = new Set(k.core); if (heads.some((h) => { const inter = h.core.filter((t) => cs.has(t)).length; return inter / Math.min(h.core.length, cs.size) >= 0.99 || inter / new Set([...h.core, ...cs]).size >= 0.5; })) return; heads.push({ ...k }); };
-  prim.forEach((k) => heads.length < 8 && pushHead(k));
+  const headable = (k) => k.intent === "informational" && !k.keyword.split(" ").some((w) => w !== brand && (MODS.has(w) || MODS.has(stem(w))));
+  prim.filter(headable).forEach((k) => heads.length < 8 && pushHead(k));
+  if (heads.length < 3) prim.forEach((k) => heads.length < 8 && pushHead(k));
   if (heads.length < 3) category.forEach((c) => heads.length < 8 && pushHead({ keyword: c, core: toks(c).map(stem).filter((t) => t !== brand && !MODS.has(t)), type: "primary", intent: "informational", demand: 0, source: "homepage" }));
   const clusters = heads.map((h) => ({ head: h, items: [] })); const left = [];
   for (const k of usable) {
