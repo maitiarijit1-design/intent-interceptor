@@ -5,11 +5,14 @@ import {
   ArrowUpDown, Sparkles, Flame, Square, KeyRound, Wifi, XCircle, Globe, HelpCircle, Newspaper, Swords,
 } from "lucide-react";
 import SeoPanel, { saveRankHistory } from "./SeoPanel.jsx";
-import { TrendingUp } from "lucide-react";
+import { TrendingUp, Network, Trophy } from "lucide-react";
+import AdvantagePanel from "./research/AdvantagePanel.jsx";
+import EcosystemPanel from "./research/EcosystemPanel.jsx";
 
 const PIPELINE_STEPS = [
   { id: 1, label: "Sitemap ingestion" }, { id: 2, label: "Content scraping" }, { id: 3, label: "Topic extraction" },
-  { id: 4, label: "Live intent tracing" }, { id: 5, label: "Gap scoring" },
+  { id: 4, label: "Keyword research" }, { id: 5, label: "Competitor discovery" }, { id: 6, label: "Live intent tracing" }, { id: 7, label: "Gap scoring" },
+  { id: 8, label: "Advantage + ecosystem" },
 ];
 const SEVERITY = {
   critical: { label: "Critical", cls: "bg-rose-500/15 text-rose-300 ring-rose-500/30", rank: 4 },
@@ -216,6 +219,7 @@ export default function SearchIntentInterceptor() {
   const [sources, setSources] = useState({ web: true, so: true, devto: true, x: true, reddit: true, github: true, hn: true });
   const [config, setConfig] = useState(null);
   const [seo, setSeo] = useState(null);
+  const [research, setResearch] = useState(null);
   const [competitors, setCompetitors] = useState(params.get("competitors") || "");
   const esRef = useRef(null);
   const logRef = useRef(null);
@@ -237,7 +241,7 @@ export default function SearchIntentInterceptor() {
       if (!/^https?:$/.test(p.protocol) || !p.hostname.includes(".")) throw new Error();
     } catch { setError({ code: "BAD_URL", message: "Enter a valid URL, e.g. https://supabase.com" }); return; }
     setError(null); esRef.current?.close();
-    setScanning(true); setTab("pipeline"); setOpenId(null); setBlogs([]); setSummary(null); setMeta(null); setSeo(null);
+    setScanning(true); setTab("pipeline"); setOpenId(null); setBlogs([]); setSummary(null); setMeta(null); setSeo(null); setResearch(null);
     setStepState(PIPELINE_STEPS.map(() => "pending")); setLogs([]);
     const qs = new URLSearchParams({ url: target });
     if (competitors.trim()) qs.set("competitors", competitors.trim());
@@ -249,11 +253,12 @@ export default function SearchIntentInterceptor() {
     es.addEventListener("meta", (e) => setMeta(JSON.parse(e.data)));
     es.addEventListener("competitors", (e) => { const d = JSON.parse(e.data); if (d.list?.length) setCompetitors(d.list.join(", ")); });
     es.addEventListener("seo", (e) => { const d = JSON.parse(e.data); saveRankHistory(d); setSeo(d); });
+    es.addEventListener("research", (e) => setResearch(JSON.parse(e.data)));
     es.addEventListener("post", (e) => { const row = JSON.parse(e.data); setBlogs((b) => [...b, row]); });
     es.addEventListener("done", (e) => {
       fetch("/api/config").then((r) => r.json()).then(setConfig).catch(() => {});
-      const d = JSON.parse(e.data); setSummary(d); finish(); addLog("Done. Results ready in Gap Matrix.", "muted");
-      setTab("matrix");
+      const d = JSON.parse(e.data); setSummary(d); finish(); addLog("Done. Opening the Competitive Advantage dashboard (World-Building, Gap Matrix and SEO tabs are ready too).", "muted");
+      setTab(params.get("tab") || "advantage");
       if (params.get("expand")) setBlogs((b) => { const first = [...b].sort((x, y) => x.score - y.score)[0]; if (first) setOpenId(first.id); return b; });
     });
     es.addEventListener("fail", (e) => { const d = JSON.parse(e.data); setError(d); addLog(`✗ ${d.message}`, "err"); setStepState((p) => p.map((s) => (s === "running" ? "failed" : s))); finish(); });
@@ -281,6 +286,8 @@ export default function SearchIntentInterceptor() {
 
   const TABS = [
     { id: "pipeline", label: "Pipeline", Icon: Workflow },
+    { id: "advantage", label: "Competitive Advantage", Icon: Trophy, badge: research?.domains?.length || null },
+    { id: "world", label: "World-Building", Icon: Network, badge: research?.ecosystem?.length || null },
     { id: "matrix", label: "Gap Matrix", Icon: LayoutGrid, badge: blogs.length || null },
     { id: "seo", label: "SEO & Keywords", Icon: TrendingUp, badge: seo?.avgScore ?? null },
     { id: "settings", label: "Settings", Icon: Settings },
@@ -302,11 +309,11 @@ export default function SearchIntentInterceptor() {
               <p className="text-[11px] text-zinc-500">Content relevancy radar for B2B SaaS</p>
             </div>
           </div>
-          <nav aria-label="Main" className="flex rounded-xl bg-zinc-900 p-1 ring-1 ring-zinc-800">
+          <nav aria-label="Main" className="flex flex-wrap rounded-xl bg-zinc-900 p-1 ring-1 ring-zinc-800">
             {TABS.map(({ id, label, Icon, badge }) => (
               <button key={id} type="button" onClick={() => setTab(id)} aria-current={tab === id ? "page" : undefined}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition ${focusRing} ${tab === id ? "bg-indigo-500 text-white shadow" : "text-zinc-400 hover:text-zinc-100"}`}>
-                <Icon className="h-4 w-4" aria-hidden="true" /><span className="hidden sm:inline">{label}</span>
+                <Icon className="h-4 w-4" aria-hidden="true" /><span className="hidden lg:inline">{label}</span>
                 {badge && <span className="rounded-full bg-white/15 px-1.5 text-[10px] tabular-nums">{badge}</span>}
               </button>
             ))}
@@ -354,7 +361,7 @@ export default function SearchIntentInterceptor() {
           <label htmlFor="competitors" className="mt-3 block text-xs text-zinc-400">Competitors (optional, comma-separated domains; left empty = auto-discover 3–5)</label>
           <input id="competitors" type="text" value={competitors} onChange={(e) => setCompetitors(e.target.value)} placeholder="firebase.google.com, neon.tech, planetscale.com"
             className="mt-1 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-indigo-400" />
-          <p className="mt-2 text-xs text-zinc-500">Checks robots.txt, /sitemap.xml and /sitemap_index.xml, then scans the {config?.maxPosts || 15} newest blog or guide posts. A scan takes about 2–4 minutes.</p>
+          <p className="mt-2 text-xs text-zinc-500">Checks robots.txt, /sitemap.xml and /sitemap_index.xml, then scans the {config?.maxPosts || 15} newest blog or guide posts. A scan takes about 2–5 minutes and also researches keywords, finds competitors from who ranks for them, and builds the Competitive Advantage and World-Building dashboards.</p>
           {error && (
             <div id="sitemap-err" role="alert" className="mt-3 flex items-start gap-2 rounded-xl bg-rose-500/10 p-3 text-sm text-rose-200 ring-1 ring-rose-500/30">
               <XCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -387,7 +394,7 @@ export default function SearchIntentInterceptor() {
                     );
                   })}
                 </ol>
-                {blogs.length > 0 && <button type="button" onClick={() => setTab("matrix")} className={`mt-5 w-full rounded-xl bg-indigo-500/15 px-3 py-2 text-sm text-indigo-200 ring-1 ring-indigo-500/30 hover:bg-indigo-500/25 ${focusRing}`}>View {blogs.length} result{blogs.length > 1 ? "s" : ""} in Gap Matrix</button>}
+                {blogs.length > 0 && <button type="button" onClick={() => setTab(research ? "advantage" : "matrix")} className={`mt-5 w-full rounded-xl bg-indigo-500/15 px-3 py-2 text-sm text-indigo-200 ring-1 ring-indigo-500/30 hover:bg-indigo-500/25 ${focusRing}`}>{research ? "Open the Competitive Advantage dashboard" : `View ${blogs.length} result${blogs.length > 1 ? "s" : ""} in Gap Matrix`}</button>}
               </div>
               <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-black/70">
                 <div className="flex items-center gap-2 border-b border-zinc-800 px-4 py-2.5">
@@ -407,6 +414,8 @@ export default function SearchIntentInterceptor() {
             </section>
           )}
 
+          {tab === "advantage" && <AdvantagePanel research={research} competitors={competitors} setCompetitors={setCompetitors} onRerun={() => !scanning && startScan()} scanning={scanning} />}
+          {tab === "world" && <EcosystemPanel research={research} />}
           {tab === "matrix" && (
             <section aria-label="Gap analysis matrix">
               {summary?.competitorCoverage?.uncovered?.length > 0 && (

@@ -22,7 +22,8 @@ function parseSitemap(xml) {
   return { sitemaps: sitemaps.filter((s) => s.loc), urls: urls.filter((u) => u.loc) };
 }
 
-export async function discoverUrls(input, { signal, log, maxPosts }) {
+export async function discoverUrls(input, { signal, log, maxPosts, maxSitemaps = 40, budgetMs = 120000 }) {
+  const deadline = Date.now() + budgetMs;
   const start = new URL(input);
   const origin = start.origin;
   const candidates = [];
@@ -34,7 +35,7 @@ export async function discoverUrls(input, { signal, log, maxPosts }) {
   candidates.push(`${origin}/sitemap.xml`, `${origin}/sitemap_index.xml`, `${origin}/blog/sitemap.xml`);
   const queue = [...new Set(candidates)];
   const seen = new Set(); const all = new Map(); let fetched = 0; let blocked = 0;
-  while (queue.length && fetched < 40) {
+  while (queue.length && fetched < maxSitemaps && (Date.now() < deadline || !all.size)) {
     const sm = queue.shift();
     if (seen.has(sm)) continue; seen.add(sm);
     try {
@@ -59,7 +60,7 @@ export async function discoverUrls(input, { signal, log, maxPosts }) {
   const fallback = !content.length;
   if (fallback) content = list;
   content.sort((a, b) => (Date.parse(b.lastmod) || 0) - (Date.parse(a.lastmod) || 0));
-  return { total: all.size, contentCount: content.length, fallback, picked: content.slice(0, maxPosts ?? MAX_POSTS), content: content.slice(0, 5000) };
+  return { total: all.size, contentCount: content.length, fallback, picked: content.slice(0, maxPosts ?? MAX_POSTS), content: content.slice(0, 5000), allUrls: list.slice(0, 20000).map((u) => u.loc) };
 }
 
 /* ---------------------------- 2. Scrape ---------------------------- */

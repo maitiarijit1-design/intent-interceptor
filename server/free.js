@@ -82,13 +82,49 @@ export async function searchBrave(q, { signal, recent = true } = {}) {
   return out;
 }
 
-// Web search: Brave first (if key, under caps), DuckDuckGo fallback
+/* ---------------- Bing HTML (free, no key; used for SERP positions + competitor discovery) ---------------- */
+export const bingState = { status: null, until: 0, queries: 0 };
+let bingLast = 0; let bingChain = Promise.resolve();
+function bingSlot(ms = Number(process.env.BING_GAP_MS || 2500)) { const p = bingChain.then(async () => { const w = bingLast + ms - Date.now(); if (w > 0) await new Promise((r) => setTimeout(r, w)); bingLast = Date.now(); }); bingChain = p.catch(() => {}); return p; }
+const BUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36";
+export async function searchBing(q, { signal } = {}) {
+  if (bingState.status === "blocked" && Date.now() < bingState.until) throw new FetchError("Bing temporarily blocked (bot check), skipped", "BLOCKED");
+  await bingSlot(); bingState.queries++;
+  let html = "";
+  try {
+    const r = await fetch(`https://www.bing.com/search?${new URLSearchParams({ q, setlang: "en", cc: "us", count: "20" })}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(12000)].filter(Boolean)), headers: { "user-agent": BUA, "accept-language": "en-US,en;q=0.9", accept: "text/html" } });
+    if (r.ok) html = await r.text();
+  } catch (e) { if (signal?.aborted) throw new FetchError("aborted", "ABORTED"); }
+  if (!/class="b_algo"/.test(html)) { bingState.status = "blocked"; bingState.until = Date.now() + 3 * 60000; throw new FetchError("Bing returned no organic results (likely a bot check) from this server", "BLOCKED"); }
+  bingState.status = "ok";
+  const $ = cheerio.load(html); const out = [];
+  const real = (h) => { try { const u = new URL(h, "https://www.bing.com"); if (!/bing\.com$/.test(u.hostname)) return u.href; const enc = u.searchParams.get("u"); if (!enc) return null; const b = enc.replace(/^a1/, "").replace(/-/g, "+").replace(/_/g, "/"); return Buffer.from(b, "base64").toString("utf8"); } catch { return null; } };
+  $("li.b_algo").each((_, el) => {
+    const a = $(el).find("h2 a").first(); const url = real(a.attr("href")); if (!url || !/^https?:\/\//.test(url)) return;
+    let host = ""; try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { return; }
+    out.push({ source: "web", title: a.text().trim(), text: $(el).find(".b_caption p, .b_lineclamp2, .b_lineclamp3, .b_lineclamp4").first().text().replace(/\s+/g, " ").trim().slice(0, 300), handle: host, url, created: null, engagement: {}, via: "bing" });
+  });
+  return out.slice(0, 20);
+}
+
+// Web search: Brave first (if key, under caps), then DuckDuckGo, then Bing HTML. Each result carries `via`.
 export async function searchWeb(q, opts = {}) {
   if (process.env.BRAVE_API_KEY && braveState.status !== "auth") {
     try { return await searchBrave(q, opts); }
     catch (e) { if (e.code === "ABORTED") throw e; braveState.fallbacks++; braveState.lastError = e.message; }
   }
-  return searchDDG(q, opts);
+  if (!opts.allowBing) return (await searchDDG(q, opts)).map((x) => ({ ...x, via: "duckduckgo" }));
+  try { return (await searchDDG(q, opts)).map((x) => ({ ...x, via: "duckduckgo" })); }
+  catch (e) { if (e.code === "ABORTED" || opts.signal?.aborted) throw e; }
+  return searchBing(q, opts);
+}
+// SERP for rank tracking: Brave (if key) -> Bing HTML -> DuckDuckGo. Returns { engine, results }.
+export async function searchSerp(q, opts = {}) {
+  const errs = [];
+  if (process.env.BRAVE_API_KEY && braveState.status !== "auth") { try { return { engine: "brave", results: await searchBrave(q, { ...opts, recent: false }) }; } catch (e) { if (e.code === "ABORTED") throw e; errs.push(`brave: ${e.message}`); } }
+  try { return { engine: "bing", results: await searchBing(q, opts) }; } catch (e) { if (e.code === "ABORTED" || opts.signal?.aborted) throw e; errs.push(`bing: ${e.message}`); }
+  try { return { engine: "duckduckgo", results: await searchDDG(q, { ...opts, recent: false }) }; } catch (e) { if (e.code === "ABORTED" || opts.signal?.aborted) throw e; errs.push(`duckduckgo: ${e.message}`); }
+  throw new FetchError(`all search engines blocked (${errs.join("; ")})`, "BLOCKED");
 }
 
 /* ---------------- Stack Overflow (Stack Exchange API, keyless) ---------------- */
@@ -171,7 +207,7 @@ export function socialSignal(kept) {
 /* ---------------- competitors ---------------- */
 const PARENT = new Set(["google", "amazon", "microsoft", "github", "vercel", "cloudflare", "heroku", "azure"]);
 export const brandOf = (host) => { const hp = host.replace(/^www\./, "").split("."); const b = (hp.length > 1 ? hp[hp.length - 2] : hp[0]).toLowerCase(); return PARENT.has(b) && hp.length > 2 ? hp[0].toLowerCase() : b; };
-const NOT_COMP = /(^|\.)(github\.com|reddit\.com|ycombinator\.com|stackoverflow\.com|medium\.com|dev\.to|youtube\.com|x\.com|twitter\.com|linkedin\.com|google\.com|wikipedia\.org|g2\.com|capterra\.com|producthunt\.com|alternativeto\.net|slashdot\.org|sourceforge\.net|npmjs\.com|amazon\.com|facebook\.com|substack\.com|hashnode\.dev|stackshare\.io|saasworthy\.com|trustradius\.com|gartner\.com|bsky\.app|imgur\.com|archive\.org|apple\.com|ibm\.com|githubusercontent\.com|t\.co|f-droid\.org|worldmetrics\.org|statista\.com|zippia\.com|gitnux\.org|similarweb\.com|crunchbase\.com|vercel\.app|netlify\.app|github\.io|pages\.dev|herokuapp\.com|onrender\.com|wordpress\.com|blogspot\.com|notion\.site)$/i;
+export const NOT_COMP = /(^|\.)(github\.com|reddit\.com|ycombinator\.com|stackoverflow\.com|medium\.com|dev\.to|youtube\.com|x\.com|twitter\.com|linkedin\.com|google\.com|wikipedia\.org|g2\.com|capterra\.com|producthunt\.com|alternativeto\.net|slashdot\.org|sourceforge\.net|npmjs\.com|amazon\.com|facebook\.com|substack\.com|hashnode\.dev|stackshare\.io|saasworthy\.com|trustradius\.com|gartner\.com|bsky\.app|imgur\.com|archive\.org|apple\.com|ibm\.com|githubusercontent\.com|t\.co|f-droid\.org|worldmetrics\.org|statista\.com|zippia\.com|gitnux\.org|similarweb\.com|crunchbase\.com|vercel\.app|netlify\.app|github\.io|pages\.dev|herokuapp\.com|onrender\.com|wordpress\.com|blogspot\.com|notion\.site)$/i;
 export async function discoverCompetitors(origin, { signal, log, searchers }) {
   const host = new URL(origin).hostname.replace(/^www\./, ""); const brand = brandOf(host);
   const counts = new Map(); const seen = new Map(); let cur = 0;

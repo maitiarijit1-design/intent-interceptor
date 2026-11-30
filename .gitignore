@@ -8,3 +8,5 @@ dist
 !.env.example
 server.log
 *.png
+exports-sample/
+screens-final/
