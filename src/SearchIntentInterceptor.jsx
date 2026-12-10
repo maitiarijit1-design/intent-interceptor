@@ -8,6 +8,7 @@ import SeoPanel, { saveRankHistory } from "./SeoPanel.jsx";
 import { TrendingUp, Network, Trophy } from "lucide-react";
 import AdvantagePanel from "./research/AdvantagePanel.jsx";
 import EcosystemPanel from "./research/EcosystemPanel.jsx";
+import { ModeSwitch } from "./topical/TopicalAuthority.jsx";
 
 const PIPELINE_STEPS = [
   { id: 1, label: "Sitemap ingestion" }, { id: 2, label: "Content scraping" }, { id: 3, label: "Topic extraction" },
@@ -309,6 +310,7 @@ export default function SearchIntentInterceptor() {
               <p className="text-[11px] text-zinc-500">Content relevancy radar for B2B SaaS</p>
             </div>
           </div>
+          <ModeSwitch active="radar" />
           <nav aria-label="Main" className="flex flex-wrap rounded-xl bg-zinc-900 p-1 ring-1 ring-zinc-800">
             {TABS.map(({ id, label, Icon, badge }) => (
               <button key={id} type="button" onClick={() => setTab(id)} aria-current={tab === id ? "page" : undefined}
