@@ -68,13 +68,14 @@ async function readCapped(res, max = MAX_BYTES) {
 }
 
 /** Fetch an arbitrary user-supplied (untrusted) URL safely. */
-export async function safeFetchText(u, { signal, timeout = 15000, accept = "*/*" } = {}) {
+export const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36";
+export async function safeFetchText(u, { signal, timeout = 15000, accept = "*/*", ua } = {}) {
   let url = assertPublicUrl(u);
   for (let hop = 0; hop < 5; hop++) {
     const ac = AbortSignal.any([signal, AbortSignal.timeout(timeout)].filter(Boolean));
     let res;
     try {
-      res = await ufetch(url.href, { dispatcher: safeAgent, redirect: "manual", signal: ac, headers: { "user-agent": UA, accept, "accept-language": "en" } });
+      res = await ufetch(url.href, { dispatcher: safeAgent, redirect: "manual", signal: ac, headers: { "user-agent": ua || UA, accept, "accept-language": "en" } });
     } catch (e) {
       const c = e.cause?.code || e.code;
       if (c === "SSRF_BLOCKED") throw new FetchError("Private address blocked", "SSRF_BLOCKED");

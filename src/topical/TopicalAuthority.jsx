@@ -15,7 +15,7 @@ const STEPS = [{ id: 1, label: "Reference site" }, { id: 2, label: "SERP · ques
 const TIER_TONE = { primary: "indigo", secondary: "sky", tertiary: "zinc" };
 const PRI_TONE = { High: "red", Medium: "amber", Low: "zinc" };
 const TYPE_TONE = (t = "") => /glossary/.test(t) ? "sky" : /comparison/.test(t) ? "fuchsia" : /vendor|review/.test(t) ? "amber" : /how-to|tutorial|documentation/.test(t) ? "green" : /template/.test(t) ? "indigo" : /forum|video/.test(t) ? "red" : "zinc";
-const DEFAULTS = { ref: "fendra.ai", primary: "procure to pay SAP", secondary: "SAP Ariba alternatives\ninvoice automation SAP", tertiary: "what is three way matching" };
+const DEFAULTS = { ref: "fendra.com", primary: "procure to pay SAP", secondary: "SAP Ariba alternatives\ninvoice automation SAP", tertiary: "what is three way matching" };
 
 function Badge({ children, tone = "zinc", title }) {
   const t = { zinc: "bg-zinc-800 text-zinc-300 ring-zinc-700", green: "bg-emerald-500/15 text-emerald-300 ring-emerald-500/30", red: "bg-rose-500/15 text-rose-300 ring-rose-500/30", indigo: "bg-indigo-500/15 text-indigo-300 ring-indigo-500/30", amber: "bg-amber-500/15 text-amber-300 ring-amber-500/30", sky: "bg-sky-500/15 text-sky-300 ring-sky-500/30", fuchsia: "bg-fuchsia-500/15 text-fuchsia-300 ring-fuchsia-500/30" }[tone] || "bg-zinc-800 text-zinc-300 ring-zinc-700";
@@ -275,7 +275,7 @@ export default function TopicalAuthority() {
             </div>
             <div className="mt-4 grid gap-3 md:grid-cols-[1fr_auto_auto_auto_auto] md:items-end">
               <div><label htmlFor="ref" className="text-xs text-zinc-400">Reference site (used only to check existing coverage and flag presence)</label>
-                <input id="ref" value={ref} onChange={(e) => setRef(e.target.value)} placeholder="fendra.ai" className="mt-1 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-400" /></div>
+                <input id="ref" value={ref} onChange={(e) => setRef(e.target.value)} placeholder="fendra.com" className="mt-1 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-400" /></div>
               <div><label htmlFor="nres" className="text-xs text-zinc-400">Results / keyword</label><select id="nres" value={nResults} onChange={(e) => setNResults(Number(e.target.value))} className="mt-1 block rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm">{[10, 20].map((n) => <option key={n}>{n}</option>)}</select></div>
               <div><label htmlFor="nread" className="text-xs text-zinc-400">Pages read / keyword</label><select id="nread" value={nRead} onChange={(e) => setNRead(Number(e.target.value))} className="mt-1 block rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm">{[3, 4, 6, 8, 10].map((n) => <option key={n}>{n}</option>)}</select></div>
               <div><label htmlFor="conc" className="text-xs text-zinc-400">Parallel</label><select id="conc" value={conc} onChange={(e) => setConc(Number(e.target.value))} className="mt-1 block rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm">{[1, 2, 3].map((n) => <option key={n}>{n}</option>)}</select></div>
@@ -332,7 +332,7 @@ export default function TopicalAuthority() {
                 <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                   <Metric icon={Target} label="Keywords analysed" value={results.length} hint={["primary", "secondary", "tertiary"].map((t) => results.filter((r) => r.tier === t).length + " " + t).join(" · ")} accent="bg-indigo-500/15 text-indigo-300" />
                   <Metric icon={Globe} label="Ranking domains" value={plan.domains.length} hint={"Top: " + (plan.domains[0]?.domain || "–")} accent="bg-sky-500/15 text-sky-300" />
-                  <Metric icon={Building2} label={(brand || "Reference") + " visibility"} value={plan.visibility.serp + "/" + plan.visibility.total} hint={plan.visibility.aiMeasured ? "ranks · AI mentions/citations " + plan.visibility.ai + "/" + plan.visibility.total : "keywords where it ranks · AI not measured"} accent="bg-emerald-500/15 text-emerald-300" />
+                  <Metric icon={Building2} label={(brand || "Reference") + " visibility"} value={plan.visibility.serpMeasured ? plan.visibility.serp + "/" + plan.visibility.serpMeasured : "Not measured"} hint={plan.visibility.serpMeasured ? "keywords where " + (brand || "the reference site") + " ranks in the top results" + (plan.visibility.serpMeasured < plan.visibility.total ? " · " + (plan.visibility.total - plan.visibility.serpMeasured) + " keyword(s) without ranking data" : "") + " · " + (plan.visibility.aiMeasured ? "AI mentions/citations " + plan.visibility.ai + "/" + plan.visibility.total : "AI not measured") : "no usable search results came back" + (plan.visibility.aiMeasured ? "" : " · AI not measured")} accent="bg-emerald-500/15 text-emerald-300" />
                   <Metric icon={Bot} label="AI engine" value={plan.visibility.aiMeasured ? "Live" : "Fallback"} hint={plan.visibility.aiMeasured ? aiConnected.map((e) => e.label).join(", ") : "AI engine: not connected (fallback)"} accent="bg-fuchsia-500/15 text-fuchsia-300" />
                 </section>
                 <section className={card}>

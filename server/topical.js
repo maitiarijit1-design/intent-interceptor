@@ -2,7 +2,7 @@
 // autocomplete questions, page-type classification of who ranks, and a grounded content strategy + cluster map.
 // Everything in the strategy is derived from observed results; every claim carries the URLs it came from.
 import * as cheerio from "cheerio";
-import { safeFetchText, apiJson, FetchError, assertPublicUrl } from "./net.js";
+import { safeFetchText, apiJson, FetchError, assertPublicUrl, BROWSER_UA } from "./net.js";
 import { searchBrave, searchDDG, braveState, toks } from "./free.js";
 import { ENGINES, activeEngines, grokJson } from "./engines.js";
 
@@ -47,7 +47,7 @@ async function bingPage(q, first, signal, uas = [BUA, MUA]) {
 async function serpBing(q, { signal, max, uas }) {
   const p1 = await bingPage(q, 1, signal, uas); let organic = p1.organic;
   if (serpRelevance(q, organic).share < 0.4) return { engine: "bing", label: "Bing (HTML, best effort)", organic, paa: [], related: [], aiOverview: null };
-  if (max > 10) { try { const p2 = await bingPage(q, 11, signal, uas); const seen = new Set(organic.map((o) => o.url)); organic = organic.concat(p2.organic.filter((o) => !seen.has(o.url))); } catch (e) { if (e.code === "ABORTED") throw e; } }
+  if (max > 10 && serpRelevance(q, organic).share >= 0.4) { try { const p2 = await bingPage(q, 11, signal, uas); const seen = new Set(organic.map((o) => o.url)); organic = organic.concat(p2.organic.filter((o) => !seen.has(o.url))); } catch (e) { if (e.code === "ABORTED") throw e; } }
   return { engine: "bing", label: "Bing (HTML, best effort)", organic: organic.slice(0, max), paa: p1.paa.map((q) => ({ question: q, source: "bing" })), related: p1.related, aiOverview: null };
 }
 async function serpSerper(q, { signal, max }) {
@@ -209,7 +209,7 @@ export function fallbackAnswer(kw, pages) {
 export async function aiAnswers(kw, { signal, pages, serp, log, ref }) {
   const engines = activeEngines(); const out = [];
   const extra = uniq([...(serp.organic || []).map((o) => brandFromHost(hostOf(o.url))), ref.brand].filter(Boolean));
-  const fl = (brands, cites) => ({ mentioned: !!ref.brand && brands.some((b) => b.name.toLowerCase() === ref.brand.toLowerCase()), cited: !!ref.host && cites.some((c) => (c.domain || "").endsWith(ref.host)) });
+  const fl = (brands, cites) => ({ mentioned: !!ref.brand && brands.some((b) => b.name.toLowerCase() === ref.brand.toLowerCase()), cited: !!ref.root && cites.some((c) => !!c.domain && rootOf(c.domain) === ref.root) });
   for (const id of engines) {
     const E = ENGINES[id];
     try {
@@ -347,17 +347,19 @@ export async function referenceProfile(input, { signal, log }) {
   const host = String(input || "").trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "").toLowerCase().replace(/^www\./, "");
   if (!host) return { host: "", brand: "", ok: false, urls: [], urlCount: 0 };
   assertPublicUrl("https://" + host + "/");
-  const prof = { host, brand: brandFromHost(host) || host.split(".")[0], ok: false, title: "", desc: "", h1: [], h2: [], urls: [], urlCount: 0 };
+  const prof = { host, root: rootOf(host), brand: brandFromHost(host) || host.split(".")[0], ok: false, title: "", desc: "", h1: [], h2: [], urls: [], urlCount: 0 };
+  const siteName = (h) => { const m = h.match(/<meta[^>]+property=["']og:site_name["'][^>]+content=["']([^"']+)["']/i) || h.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:site_name["']/i); const n = m ? clean(m[1]) : ""; return n && n.length <= 30 && n.split(" ").length <= 3 ? n : ""; };
   try {
-    const { text } = await safeFetchText("https://" + host + "/", { signal, timeout: 12000, accept: "text/html" });
+    const { text } = await safeFetchText("https://" + host + "/", { signal, timeout: 12000, accept: "text/html", ua: BROWSER_UA });
     const $ = cheerio.load(text);
-    prof.ok = true; prof.title = clean($("title").first().text()); prof.desc = clean($('meta[name="description"]').attr("content") || $('meta[property="og:description"]').attr("content") || "");
+    if (/sgcaptcha|captcha|challenge-platform/i.test(text) && !/<title>[^<]{3,}/i.test(text)) throw new Error("bot-check page returned (sitemap still used)");
+    prof.ok = true; if (siteName(text)) prof.brand = siteName(text); prof.title = clean($("title").first().text()); prof.desc = clean($('meta[name="description"]').attr("content") || $('meta[property="og:description"]').attr("content") || "");
     prof.h1 = $("h1").map((_, e) => clean($(e).text())).get().filter(Boolean).slice(0, 3); prof.h2 = $("h2").map((_, e) => clean($(e).text())).get().filter((x) => x && x.length < 120).slice(0, 20);
     $("a[href]").each((_, a) => { try { const u = new URL($(a).attr("href"), "https://" + host + "/"); if (hostOf(u.href).endsWith(host)) prof.urls.push({ url: u.href.split("#")[0], text: clean($(a).text()).slice(0, 80) }); } catch {} });
   } catch (e) { log?.("   ⚠ Reference homepage: " + e.message, "warn"); }
   const locs = [];
   for (const sm of ["https://" + host + "/sitemap.xml", "https://" + host + "/sitemap_index.xml"]) {
-    try { const { text } = await safeFetchText(sm, { signal, timeout: 10000, accept: "application/xml,text/xml" }); const l = [...text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((m) => m[1]); if (/<sitemapindex/i.test(text)) { for (const child of l.slice(0, 8)) { try { const r = await safeFetchText(child, { signal, timeout: 10000 }); locs.push(...[...r.text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((m) => m[1])); } catch {} } } else locs.push(...l); if (locs.length) break; } catch {}
+    try { const { text } = await safeFetchText(sm, { signal, timeout: 10000, accept: "application/xml,text/xml", ua: BROWSER_UA }); const l = [...text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((m) => m[1]); if (/<sitemapindex/i.test(text)) { for (const child of l.slice(0, 8)) { try { const r = await safeFetchText(child, { signal, timeout: 10000, ua: BROWSER_UA }); locs.push(...[...r.text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((m) => m[1])); } catch {} } } else locs.push(...l); if (locs.length) break; } catch {}
   }
   const seen = new Set(); prof.urls = [...prof.urls, ...locs.map((u) => ({ url: u, text: "" }))].filter((x) => !seen.has(x.url) && seen.add(x.url)).slice(0, 2000);
   prof.urlCount = prof.urls.length;
@@ -377,7 +379,7 @@ export async function analyzeKeyword({ keyword, tier }, { signal, log, ref, max 
   const n = Math.max(0, Math.min(readN, budget.left())); budget.take(n);
   const pages = await pool(organic.slice(0, n), 4, async (o) => ({ ...o, page: await readPage(o.url, { signal }) }));
   const pageBy = new Map(pages.map((p) => [p.url, p.page]));
-  const top = organic.map((o) => { const pg = pageBy.get(o.url); const ok = !!pg?.ok; const c = classifyPage(o, ok ? pg : null); return { pos: o.pos, domain: o.domain, title: o.title, url: o.url, snippet: o.snippet, type: c.type, typeWhy: c.why, read: ok, words: ok ? pg.words : null, h2Count: ok ? pg.h2.length : null, h2: ok ? pg.h2.slice(0, 12) : [], schema: ok ? pg.schema : [], tables: ok ? pg.tables : 0, isRef: !!ref.host && o.domain.endsWith(ref.host) }; });
+  const top = organic.map((o) => { const pg = pageBy.get(o.url); const ok = !!pg?.ok; const c = classifyPage(o, ok ? pg : null); return { pos: o.pos, domain: o.domain, title: o.title, url: o.url, snippet: o.snippet, type: c.type, typeWhy: c.why, read: ok, words: ok ? pg.words : null, h2Count: ok ? pg.h2.length : null, h2: ok ? pg.h2.slice(0, 12) : [], schema: ok ? pg.schema : [], tables: ok ? pg.tables : 0, isRef: !!ref.root && rootOf(o.domain) === ref.root }; });
   const top10 = top.slice(0, 10); const shares = {}; top10.forEach((x) => { shares[x.type] = (shares[x.type] || 0) + 1 / Math.max(1, top10.length); });
   const ai = await aiAnswers(keyword, { signal, pages, serp, log, ref });
   const themes = themesFrom(pages, keyword);
@@ -423,7 +425,7 @@ export function buildPlan(results, ref) {
   for (let i = 0; i < clusters.length; i++) for (let j = i + 1; j < clusters.length; j++) { const a = results.find((r) => r.keyword === clusters[i].pillar), b = results.find((r) => r.keyword === clusters[j].pillar); if (sim(a, b).score >= 0.2) { links.push({ from: clusters[i].pillarSlug, to: clusters[j].pillarSlug, anchor: clusters[j].pillar, kind: "pillar ↔ pillar" }); links.push({ from: clusters[j].pillarSlug, to: clusters[i].pillarSlug, anchor: clusters[i].pillar, kind: "pillar ↔ pillar" }); } }
   const domStats = new Map();
   results.forEach((r) => r.top.forEach((x) => { const e = domStats.get(x.domain) || { domain: x.domain, keywords: new Set(), positions: [], types: new Map(), top3: 0 }; e.keywords.add(r.keyword); e.positions.push(x.pos); e.types.set(x.type, (e.types.get(x.type) || 0) + 1); if (x.pos <= 3) e.top3++; domStats.set(x.domain, e); }));
-  const domains = [...domStats.values()].map((e) => ({ domain: e.domain, keywords: e.keywords.size, appearances: e.positions.length, avgPos: Math.round((e.positions.reduce((a, b) => a + b, 0) / e.positions.length) * 10) / 10, bestPos: Math.min(...e.positions), top3: e.top3, mainType: [...e.types.entries()].sort((a, b) => b[1] - a[1])[0][0], isRef: !!ref.host && e.domain.endsWith(ref.host) })).sort((a, b) => b.keywords - a.keywords || a.avgPos - b.avgPos);
+  const domains = [...domStats.values()].map((e) => ({ domain: e.domain, keywords: e.keywords.size, appearances: e.positions.length, avgPos: Math.round((e.positions.reduce((a, b) => a + b, 0) / e.positions.length) * 10) / 10, bestPos: Math.min(...e.positions), top3: e.top3, mainType: [...e.types.entries()].sort((a, b) => b[1] - a[1])[0][0], isRef: !!ref.root && rootOf(e.domain) === ref.root })).sort((a, b) => b.keywords - a.keywords || a.avgPos - b.avgPos);
   const citeStats = new Map(); const brandStats = new Map();
   results.forEach((r) => r.ai.forEach((a) => { a.citations.forEach((c) => { const e = citeStats.get(c.url) || { url: c.url, domain: c.domain || hostOf(c.url), title: c.title || "", keywords: new Set(), engines: new Set() }; e.keywords.add(r.keyword); e.engines.add(a.label); citeStats.set(c.url, e); }); a.brands.forEach((b) => { const e = brandStats.get(b.name) || { name: b.name, keywords: new Set(), mentions: 0, modes: new Set() }; e.keywords.add(r.keyword); e.mentions += b.count || 1; e.modes.add(a.mode); brandStats.set(b.name, e); }); }));
   const citations = [...citeStats.values()].map((e) => ({ ...e, keywords: [...e.keywords], engines: [...e.engines] })).sort((a, b) => b.keywords.length - a.keywords.length);
@@ -434,17 +436,17 @@ export function buildPlan(results, ref) {
   const pages = results.map((r) => { const c = clusters.find((c) => c.pillar === r.keyword || c.members.some((m) => m.keyword === r.keyword)); return { keyword: r.keyword, tier: r.tier, cluster: c?.pillar || "", role: c?.pillar === r.keyword ? "pillar" : "supporting", pageType: r.strategy.pageType, title: r.strategy.title, slug: r.strategy.slug, priority: r.strategy.priority, difficulty: r.strategy.difficulty, existing: r.refMatches[0]?.url || "", action: r.refMatches.length ? "update / expand existing page" : "create new page", intent: r.strategy.intent, refRank: r.top.find((x) => x.isRef)?.pos || null }; })
     .sort((a, b) => P[a.priority] - P[b.priority] || (a.role === "pillar" ? -1 : 1) - (b.role === "pillar" ? -1 : 1));
   const aiLive = results.some((r) => r.ai.some((a) => a.mode === "live"));
-  const refSerp = results.filter((r) => r.top.some((x) => x.isRef)).length; const refAi = results.filter((r) => r.ai.some((a) => a.mode === "live" && (a.fendra?.cited || a.fendra?.mentioned))).length;
+  const refSerp = results.filter((r) => r.top.some((x) => x.isRef)).length; const serpMeasured = results.filter((r) => r.top.length).length; const refAi = results.filter((r) => r.ai.some((a) => a.mode === "live" && (a.fendra?.cited || a.fendra?.mentioned))).length;
   const topTypes = Object.entries(typeMix).sort((a, b) => b[1] - a[1]); const totalTop = topTypes.reduce((a, b) => a + b[1], 0) || 1;
   const B = ref.brand || "The reference site";
   const gist = [
     "Analysed " + results.length + " keyword" + (results.length === 1 ? "" : "s") + " (" + ["primary", "secondary", "tertiary"].map((t) => results.filter((r) => r.tier === t).length + " " + t).join(", ") + ") with " + uniq(results.map((r) => r.serp.label)).join(" / ") + ".",
     domains.length ? "Most visible domains: " + domains.slice(0, 5).map((d) => d.domain + " (" + d.keywords + " keyword" + (d.keywords > 1 ? "s" : "") + ", avg #" + d.avgPos + ")").join(", ") + "." : "No ranking data came back.",
     topTypes.length ? "What fills the top 10: " + topTypes.slice(0, 4).map(([t, n]) => t + " " + Math.round((n / totalTop) * 100) + "%").join(", ") + "." : "",
-    ref.host ? B + " ranks for " + refSerp + " of " + results.length + " keywords" + (aiLive ? " and is mentioned or cited in AI answers for " + refAi + "." : "; AI answer visibility was not measured (no AI engine key).") : "",
+    ref.host ? (serpMeasured ? B + " ranks for " + refSerp + " of " + serpMeasured + " keyword" + (serpMeasured === 1 ? "" : "s") + " with ranking data" + (serpMeasured < results.length ? " (" + (results.length - serpMeasured) + " not measured: no search results returned)" : "") : B + "'s ranking visibility was not measured: no search engine returned usable results") + (aiLive ? " and is mentioned or cited in AI answers for " + refAi + "." : "; AI answer visibility was not measured (no AI engine key).") : "",
     brands.length ? (aiLive ? "Brands AI answers name most: " : "Brands named most on top-ranking pages (fallback, not AI output): ") + brands.slice(0, 8).map((b) => b.name).join(", ") + "." : "",
     "Recommended formats: " + Object.entries(recMix).sort((a, b) => b[1] - a[1]).map(([t, n]) => n + "× " + t).join(", ") + ".",
     pages.filter((p) => p.priority === "High").length ? "Build first: " + pages.filter((p) => p.priority === "High").slice(0, 5).map((p) => "\"" + p.title + "\" (" + p.pageType + ")").join("; ") + "." : "",
   ].filter(Boolean);
-  return { clusters, links, domains: domains.slice(0, 60), citations: citations.slice(0, 80), brands: brands.slice(0, 40), typeMix, recMix, pages, gist, visibility: { serp: refSerp, ai: refAi, aiMeasured: aiLive, total: results.length } };
+  return { clusters, links, domains: domains.slice(0, 60), citations: citations.slice(0, 80), brands: brands.slice(0, 40), typeMix, recMix, pages, gist, visibility: { serp: refSerp, serpMeasured, ai: refAi, aiMeasured: aiLive, total: results.length } };
 }
