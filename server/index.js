@@ -279,6 +279,81 @@ app.get("/api/scan", async (req, res) => {
   }
 });
 
+
+/* ---------------- Topical Authority planner ---------------- */
+import * as TA from "./topical.js";
+import { engineStatus } from "./engines.js";
+app.get("/api/topical/config", (_req, res) => {
+  res.json({
+    ai: engineStatus(),
+    serp: { serper: !!process.env.SERPER_API_KEY, brave: !!process.env.BRAVE_API_KEY, order: [process.env.SERPER_API_KEY && "Google via Serper.dev", process.env.BRAVE_API_KEY && "Brave Search API", "Bing HTML (best effort)", "DuckDuckGo HTML (best effort)"].filter(Boolean) },
+    strategy: process.env.XAI_API_KEY ? "grok" : "rules",
+    limits: { maxKeywords: Number(process.env.TOPICAL_MAX_KEYWORDS || 20), maxPageReads: Number(process.env.TOPICAL_MAX_PAGE_READS || 80), perIp15Min: PER_WINDOW },
+  });
+});
+app.get("/api/topical", async (req, res) => {
+  const ip = clientIp(req);
+  const send = (event, data) => { if (!res.writableEnded) res.write("event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n"); };
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" });
+  res.write(": ok\n\n");
+  const fail = (code, message) => { send("fail", { code, message }); res.end(); };
+  const MAXK = Number(process.env.TOPICAL_MAX_KEYWORDS || 20);
+  const list = (v) => String(v || "").split(/[\n,;]+/).map((s) => s.replace(/\s+/g, " ").trim()).filter((s) => s.length >= 2 && s.length <= 120);
+  const seen = new Set(); const kws = [];
+  for (const tier of ["primary", "secondary", "tertiary"]) for (const k of list(req.query[tier])) { const key = k.toLowerCase(); if (seen.has(key)) continue; seen.add(key); kws.push({ keyword: k, tier }); }
+  if (!kws.length) return fail("BAD_INPUT", "Enter at least one keyword or prompt.");
+  if (kws.length > MAXK) return fail("BAD_INPUT", "Too many keywords: " + kws.length + ". The limit per run is " + MAXK + ".");
+  const max = Math.min(20, Math.max(5, Number(req.query.results) || 20));
+  const readN = Math.min(10, Math.max(0, Number(req.query.read ?? 6)));
+  const conc = Math.min(3, Math.max(1, Number(req.query.concurrency) || 2));
+  const recent = (hits.get(ip) || []).filter((t) => Date.now() - t < WINDOW);
+  if (recent.length >= PER_WINDOW) return fail("RATE_LIMITED", "Rate limit: " + PER_WINDOW + " runs per 15 minutes per visitor. Try again in " + Math.ceil((WINDOW - (Date.now() - recent[0])) / 60000) + " min.");
+  if (active.get(ip)) return fail("RATE_LIMITED", "You already have a run in progress. Cancel it or wait for it to finish.");
+  if (globalActive >= MAX_GLOBAL) return fail("BUSY", "The server is busy with other runs. Try again in a minute.");
+  recent.push(Date.now()); hits.set(ip, recent); active.set(ip, true); globalActive++;
+  const ac = new AbortController(); const signal = ac.signal;
+  const hardTimeout = setTimeout(() => ac.abort(), 12 * 60 * 1000);
+  const ping = setInterval(() => res.write(": ping\n\n"), 15000);
+  res.on("close", () => ac.abort());
+  const T0 = Date.now(); const el = () => Math.round((Date.now() - T0) / 1000) + "s";
+  const log = (text, kind = "info") => send("log", { text, kind });
+  try {
+    const cfgAi = engineStatus().filter((e) => e.connected);
+    log("🧭 Topical Authority run: " + kws.length + " keyword(s) · " + kws.filter((k) => k.tier === "primary").length + " primary, " + kws.filter((k) => k.tier === "secondary").length + " secondary, " + kws.filter((k) => k.tier === "tertiary").length + " tertiary");
+    log("   AI engines: " + (cfgAi.length ? cfgAi.map((e) => e.label + " (" + e.model + ")").join(", ") : "none connected → fallback summaries of top-ranking pages") + " · SERP: " + [process.env.SERPER_API_KEY && "Serper (Google)", process.env.BRAVE_API_KEY && "Brave", "Bing HTML", "DuckDuckGo"].filter(Boolean).join(" → ") + " · strategy: " + (process.env.XAI_API_KEY ? "Grok, grounded in observed results" : "rules over observed results"), "muted");
+    send("step", { id: 1, state: "active" });
+    let ref = { host: "", brand: "", urls: [], urlCount: 0 };
+    const refIn = String(req.query.ref || "").trim();
+    if (refIn) { try { ref = await TA.referenceProfile(refIn, { signal, log }); log("📌 Reference site " + ref.host + ": " + (ref.ok ? "\"" + ref.title.slice(0, 80) + "\"" : "homepage unreachable") + " · " + ref.urlCount + " URLs to check for existing coverage"); } catch (e) { log("   ⚠ Reference site skipped: " + e.message, "warn"); } }
+    send("ref", { host: ref.host, brand: ref.brand, title: ref.title || "", desc: ref.desc || "", urlCount: ref.urlCount || 0, ok: !!ref.ok });
+    send("step", { id: 1, state: "done" }); send("step", { id: 2, state: "active" });
+    let reads = Number(process.env.TOPICAL_MAX_PAGE_READS || 80); const budget = { left: () => reads, take: (n) => { reads -= n; } };
+    const results = []; let done = 0;
+    await pool(kws, conc, async (k) => {
+      if (signal.aborted) return;
+      log("🔎 [" + k.tier + "] \"" + k.keyword + "\": SERP, autocomplete, top pages, AI answers…", "muted");
+      try {
+        const r = await TA.analyzeKeyword(k, { signal, log, ref, max, readN, budget });
+        results.push(r); done++; send("keyword", r);
+        send("progress", { done, total: kws.length });
+        const live = r.ai.filter((a) => a.mode === "live").length;
+        log("   ✓ \"" + k.keyword + "\" → " + r.top.length + " results via " + r.serp.label + ", " + r.top.filter((x) => x.read).length + " pages read, " + (r.paa.length + r.questions.length) + " questions, AI: " + (live ? live + " live engine(s)" : "fallback") + " → " + r.strategy.pageType + " (" + r.strategy.priority + ")" + " · " + Math.round(r.ms / 1000) + "s");
+      } catch (e) { if (signal.aborted) return; done++; send("progress", { done, total: kws.length }); log("   ✗ \"" + k.keyword + "\" failed: " + e.message, "error"); }
+    });
+    if (signal.aborted) throw Object.assign(new Error("aborted"), { code: "ABORTED" });
+    send("step", { id: 2, state: "done" }); send("step", { id: 3, state: "active" });
+    const order = new Map(kws.map((k, i) => [k.keyword, i])); results.sort((a, b) => order.get(a.keyword) - order.get(b.keyword));
+    const plan = TA.buildPlan(results, ref);
+    log("🗺  Cluster map: " + plan.clusters.length + " pillar(s), " + plan.pages.length + " pages, " + plan.links.length + " internal links · " + el() + " elapsed");
+    send("step", { id: 3, state: "done" });
+    send("done", { at: Date.now(), ms: Date.now() - T0, ref: { host: ref.host, brand: ref.brand, title: ref.title || "", urlCount: ref.urlCount || 0 }, plan, engines: { ai: engineStatus(), serp: TA.serpState, suggest: TA.suggestState }, keywords: kws });
+    res.end();
+  } catch (e) {
+    if (e.code === "ABORTED" || signal.aborted) fail("CANCELLED", "Run cancelled.");
+    else { console.error("topical error", e.message); fail("FAILED", "The run failed: " + e.message); }
+  } finally { clearTimeout(hardTimeout); clearInterval(ping); active.delete(ip); globalActive--; }
+});
+
 const dist = path.join(root, "dist");
 app.use(express.static(dist, { maxAge: "1h", index: false }));
 app.get(/^(?!\/api\/).*/, (_req, res) => res.sendFile(path.join(dist, "index.html")));
