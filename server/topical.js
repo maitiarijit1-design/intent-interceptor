@@ -6,6 +6,8 @@ import { safeFetchText, apiJson, FetchError, assertPublicUrl, BROWSER_UA } from 
 import { searchBrave, searchDDG, braveState, toks } from "./free.js";
 import { ENGINES, activeEngines, grokJson } from "./engines.js";
 import FENDRA_SNAPSHOT from "./fendra-sitemap.json" with { type: "json" };
+// Accept the key as SERPER_API_KEY, or as SERPER (the name used on Render).
+const SERPER_KEY = () => process.env.SERPER_API_KEY || process.env.SERPER || "";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const uniq = (a) => [...new Set(a)];
@@ -52,13 +54,13 @@ async function serpBing(q, { signal, max, uas }) {
   return { engine: "bing", label: "Bing (HTML, best effort)", organic: organic.slice(0, max), paa: p1.paa.map((q) => ({ question: q, source: "bing" })), related: p1.related, aiOverview: null };
 }
 async function serpSerper(q, { signal, max }) {
-  const r = await apiJson("https://google.serper.dev/search", { method: "POST", signal, timeout: 15000, headers: { "content-type": "application/json", "x-api-key": process.env.SERPER_API_KEY }, body: JSON.stringify({ q, num: max, gl: process.env.SERP_GL || "us", hl: "en" }) });
+  const r = await apiJson("https://google.serper.dev/search", { method: "POST", signal, timeout: 15000, headers: { "content-type": "application/json", "x-api-key": SERPER_KEY() }, body: JSON.stringify({ q, num: max, gl: process.env.SERP_GL || "us", hl: "en" }) });
   serpState.serper.queries++;
   if (!r.ok) { const msg = String(r.json?.message || r.json?.error || "").slice(0, 120); serpState.serper.status = r.status === 401 || r.status === 403 ? "auth" : r.status === 429 ? "quota" : "error"; const reason = serpState.serper.status === "auth" ? "key rejected (HTTP " + r.status + ")" : serpState.serper.status === "quota" ? "quota or rate limit (HTTP 429)" : "HTTP " + r.status; throw new FetchError("Serper " + reason + (msg ? ": " + msg : ""), serpState.serper.status.toUpperCase(), r.status); }
   serpState.serper.status = "ok"; let j = r.json || {};
   if (max > 10 && (j.organic || []).length < max) {
     try {
-      const r2 = await apiJson("https://google.serper.dev/search", { method: "POST", signal, timeout: 15000, headers: { "content-type": "application/json", "x-api-key": process.env.SERPER_API_KEY }, body: JSON.stringify({ q, num: 10, page: 2, gl: process.env.SERP_GL || "us", hl: "en" }) });
+      const r2 = await apiJson("https://google.serper.dev/search", { method: "POST", signal, timeout: 15000, headers: { "content-type": "application/json", "x-api-key": SERPER_KEY() }, body: JSON.stringify({ q, num: 10, page: 2, gl: process.env.SERP_GL || "us", hl: "en" }) });
       serpState.serper.queries++;
       if (r2.ok && Array.isArray(r2.json?.organic)) { const seen = new Set((j.organic || []).map((o) => o.link)); j = { ...j, organic: [...(j.organic || []), ...r2.json.organic.filter((o) => !seen.has(o.link))] }; }
     } catch (e) { if (signal?.aborted) throw e; }
@@ -101,10 +103,10 @@ export function serpRelevance(q, organic) {
 }
 export async function getSerp(q, { signal, max = 20 }) {
   const attempts = [];
-  if (!process.env.SERPER_API_KEY) attempts.push({ source: "Serper.dev (Google)", reason: "no key", detail: "SERPER_API_KEY is not set on the server" });
+  if (!SERPER_KEY()) attempts.push({ source: "Serper.dev (Google)", reason: "no key", detail: "neither SERPER_API_KEY nor SERPER is set on the server" });
   else if (serpState.serper.status === "auth") attempts.push({ source: "Serper.dev (Google)", reason: "key rejected", detail: "Serper rejected the API key" });
   const braveNoKey = !process.env.BRAVE_API_KEY;
-  const order = [process.env.SERPER_API_KEY && serpState.serper.status !== "auth" && ["Serper", serpSerper], process.env.BRAVE_API_KEY && braveState.status !== "auth" && ["Brave", serpBrave], ["Bing", (q, o) => serpBing(q, { ...o, uas: [BUA] })], ["Bing mobile", (q, o) => serpBing(q, { ...o, uas: [MUA] })], ["DuckDuckGo", serpDDG], ["Mojeek", serpMojeek]].filter(Boolean);
+  const order = [SERPER_KEY() && serpState.serper.status !== "auth" && ["Serper", serpSerper], process.env.BRAVE_API_KEY && braveState.status !== "auth" && ["Brave", serpBrave], ["Bing", (q, o) => serpBing(q, { ...o, uas: [BUA] })], ["Bing mobile", (q, o) => serpBing(q, { ...o, uas: [MUA] })], ["DuckDuckGo", serpDDG], ["Mojeek", serpMojeek]].filter(Boolean);
   const errs = [];
   const minShare = Number(process.env.SERP_MIN_RELEVANCE || 0.4);
   for (const [name, fn] of order) {
