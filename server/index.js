@@ -286,7 +286,7 @@ import { engineStatus } from "./engines.js";
 app.get("/api/topical/config", (_req, res) => {
   res.json({
     ai: engineStatus(),
-    serp: { serper: !!process.env.SERPER_API_KEY, brave: !!process.env.BRAVE_API_KEY, order: [process.env.SERPER_API_KEY && "Google via Serper.dev", process.env.BRAVE_API_KEY && "Brave Search API", "Bing HTML (best effort)", "DuckDuckGo HTML (best effort)"].filter(Boolean) },
+    serp: { serper: !!process.env.SERPER_API_KEY, brave: !!process.env.BRAVE_API_KEY, order: [process.env.SERPER_API_KEY && "Google via Serper.dev", process.env.BRAVE_API_KEY && "Brave Search API", "Bing HTML (best effort)", "DuckDuckGo HTML (best effort)", "Mojeek HTML (best effort)"].filter(Boolean), note: "Free HTML engines are checked for decoy/irrelevant results and skipped when they fail." },
     strategy: process.env.XAI_API_KEY ? "grok" : "rules",
     limits: { maxKeywords: Number(process.env.TOPICAL_MAX_KEYWORDS || 20), maxPageReads: Number(process.env.TOPICAL_MAX_PAGE_READS || 80), perIp15Min: PER_WINDOW },
   });
@@ -320,7 +320,7 @@ app.get("/api/topical", async (req, res) => {
   try {
     const cfgAi = engineStatus().filter((e) => e.connected);
     log("🧭 Topical Authority run: " + kws.length + " keyword(s) · " + kws.filter((k) => k.tier === "primary").length + " primary, " + kws.filter((k) => k.tier === "secondary").length + " secondary, " + kws.filter((k) => k.tier === "tertiary").length + " tertiary");
-    log("   AI engines: " + (cfgAi.length ? cfgAi.map((e) => e.label + " (" + e.model + ")").join(", ") : "none connected → fallback summaries of top-ranking pages") + " · SERP: " + [process.env.SERPER_API_KEY && "Serper (Google)", process.env.BRAVE_API_KEY && "Brave", "Bing HTML", "DuckDuckGo"].filter(Boolean).join(" → ") + " · strategy: " + (process.env.XAI_API_KEY ? "Grok, grounded in observed results" : "rules over observed results"), "muted");
+    log("   AI engines: " + (cfgAi.length ? cfgAi.map((e) => e.label + " (" + e.model + ")").join(", ") : "none connected → fallback summaries of top-ranking pages") + " · SERP: " + [process.env.SERPER_API_KEY && "Serper (Google)", process.env.BRAVE_API_KEY && "Brave", "Bing HTML", "DuckDuckGo", "Mojeek"].filter(Boolean).join(" → ") + " (decoy results rejected)" + " · strategy: " + (process.env.XAI_API_KEY ? "Grok, grounded in observed results" : "rules over observed results"), "muted");
     send("step", { id: 1, state: "active" });
     let ref = { host: "", brand: "", urls: [], urlCount: 0 };
     const refIn = String(req.query.ref || "").trim();

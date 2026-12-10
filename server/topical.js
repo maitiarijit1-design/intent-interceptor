@@ -24,10 +24,10 @@ let bingLast = 0; let bingChain = Promise.resolve();
 function bingSlot(ms = Number(process.env.BING_GAP_MS || 2500)) { const p = bingChain.then(async () => { const w = bingLast + ms - Date.now(); if (w > 0) await sleep(w); bingLast = Date.now(); }); bingChain = p.catch(() => {}); return p; }
 function bingReal(h) { try { const u = new URL(h, "https://www.bing.com"); if (!/bing\.com$/.test(u.hostname)) return u.href; const enc = u.searchParams.get("u"); if (!enc) return null; const b = enc.replace(/^a1/, "").replace(/-/g, "+").replace(/_/g, "/"); return Buffer.from(b, "base64").toString("utf8"); } catch { return null; } }
 const MUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
-async function bingPage(q, first, signal) {
+async function bingPage(q, first, signal, uas = [BUA, MUA]) {
   if (serpState.bing.status === "blocked" && Date.now() < serpState.bing.until) throw new FetchError("Bing paused after repeated empty pages (bot check), retry in a few minutes", "BLOCKED");
   let html = "";
-  for (const ua of [BUA, MUA]) {
+  for (const ua of uas) {
     await bingSlot(); serpState.bing.queries++;
     try { const r = await fetch("https://www.bing.com/search?" + new URLSearchParams({ q, setlang: "en", cc: "us", count: "10", ...(first > 1 ? { first: String(first) } : {}) }), { signal: AbortSignal.any([signal, AbortSignal.timeout(12000)].filter(Boolean)), headers: { "user-agent": ua, "accept-language": "en-US,en;q=0.9", accept: "text/html" } }); if (r.ok) html = await r.text(); }
     catch (e) { if (signal?.aborted) throw new FetchError("aborted", "ABORTED"); }
@@ -44,9 +44,10 @@ async function bingPage(q, first, signal) {
   const paa = uniq($(".df_qntext, [data-tag='RelatedQnA.Item'] .b_1linetrunc, .rqnaContainer .b_1linetrunc").map((_, a) => clean($(a).text())).get().filter((x) => x && x.length < 140));
   return { organic, related, paa };
 }
-async function serpBing(q, { signal, max }) {
-  const p1 = await bingPage(q, 1, signal); let organic = p1.organic;
-  if (max > 10) { try { const p2 = await bingPage(q, 11, signal); const seen = new Set(organic.map((o) => o.url)); organic = organic.concat(p2.organic.filter((o) => !seen.has(o.url))); } catch (e) { if (e.code === "ABORTED") throw e; } }
+async function serpBing(q, { signal, max, uas }) {
+  const p1 = await bingPage(q, 1, signal, uas); let organic = p1.organic;
+  if (serpRelevance(q, organic).share < 0.4) return { engine: "bing", label: "Bing (HTML, best effort)", organic, paa: [], related: [], aiOverview: null };
+  if (max > 10) { try { const p2 = await bingPage(q, 11, signal, uas); const seen = new Set(organic.map((o) => o.url)); organic = organic.concat(p2.organic.filter((o) => !seen.has(o.url))); } catch (e) { if (e.code === "ABORTED") throw e; } }
   return { engine: "bing", label: "Bing (HTML, best effort)", organic: organic.slice(0, max), paa: p1.paa.map((q) => ({ question: q, source: "bing" })), related: p1.related, aiOverview: null };
 }
 async function serpSerper(q, { signal, max }) {
@@ -68,15 +69,34 @@ async function serpBrave(q, { signal, max }) {
   const res = await searchBrave(q, { signal, recent: false });
   return { engine: "brave", label: "Brave Search API", organic: res.slice(0, max).map((r) => ({ title: r.title, url: r.url, snippet: r.text.slice(0, 320) })), paa: [], related: [], aiOverview: null };
 }
+async function serpMojeek(q, { signal, max }) {
+  let html = "";
+  try { const r = await fetch("https://www.mojeek.com/search?" + new URLSearchParams({ q }), { signal: AbortSignal.any([signal, AbortSignal.timeout(12000)].filter(Boolean)), headers: { "user-agent": BUA, "accept-language": "en-US,en;q=0.9", accept: "text/html" } }); if (r.ok) html = await r.text(); }
+  catch (e) { if (signal?.aborted) throw new FetchError("aborted", "ABORTED"); }
+  const $ = cheerio.load(html); const organic = [];
+  $("ul.results-standard > li").each((_, el) => { const a = $(el).find("h2 a, a.title").first(); const url = a.attr("href"); if (!url || !/^https?:\/\//.test(url)) return; organic.push({ title: clean(a.text()), url, snippet: clean($(el).find("p.s").first().text()).slice(0, 320) }); });
+  if (!organic.length) throw new FetchError("Mojeek returned no parsable results (likely a bot check)", "BLOCKED");
+  return { engine: "mojeek", label: "Mojeek (HTML, best effort)", organic: organic.slice(0, max), paa: [], related: [], aiOverview: null };
+}
 async function serpDDG(q, { signal, max }) {
   const res = await searchDDG(q, { signal, recent: false });
   return { engine: "duckduckgo", label: "DuckDuckGo (HTML, best effort)", organic: res.slice(0, max).map((r) => ({ title: r.title, url: r.url, snippet: r.text })), paa: [], related: [], aiOverview: null };
 }
+// Free HTML engines sometimes answer bots with unrelated "decoy" results (e.g. lyrics or dictionary pages),
+// so every SERP must pass a relevance check before it is used.
+export function serpRelevance(q, organic) {
+  const kt = ktoks(q); if (!kt.length) return { share: 1, relevant: organic.length };
+  const need = Math.max(1, Math.ceil(kt.length * 0.6));
+  const top = organic.slice(0, 10);
+  const rel = top.filter((o) => { let path = ""; try { path = decodeURIComponent(new URL(o.url).pathname + " " + new URL(o.url).hostname); } catch {} const t = ktoks(o.title + " " + o.snippet + " " + path.replace(/[-_/.]/g, " ")); return kt.filter((x) => t.includes(x)).length >= need; }).length;
+  return { share: top.length ? rel / top.length : 0, relevant: rel };
+}
 export async function getSerp(q, { signal, max = 20 }) {
-  const order = [process.env.SERPER_API_KEY && serpState.serper.status !== "auth" && ["Serper", serpSerper], process.env.BRAVE_API_KEY && braveState.status !== "auth" && ["Brave", serpBrave], ["Bing", serpBing], ["DuckDuckGo", serpDDG]].filter(Boolean);
+  const order = [process.env.SERPER_API_KEY && serpState.serper.status !== "auth" && ["Serper", serpSerper], process.env.BRAVE_API_KEY && braveState.status !== "auth" && ["Brave", serpBrave], ["Bing", (q, o) => serpBing(q, { ...o, uas: [BUA] })], ["Bing mobile", (q, o) => serpBing(q, { ...o, uas: [MUA] })], ["DuckDuckGo", serpDDG], ["Mojeek", serpMojeek]].filter(Boolean);
   const errs = [];
+  const minShare = Number(process.env.SERP_MIN_RELEVANCE || 0.4);
   for (const [name, fn] of order) {
-    try { const r = await fn(q, { signal, max }); if (r.organic.length) return { ...r, fallbacks: errs }; errs.push(name + ": no results"); }
+    try { const r = await fn(q, { signal, max }); if (!r.organic.length) { errs.push(name + ": no results"); continue; } const rel = serpRelevance(q, r.organic); if (rel.share < minShare && !/Serper|Brave/.test(name)) { errs.push(name + ": decoy/irrelevant results rejected (" + rel.relevant + " of " + Math.min(10, r.organic.length) + " on-topic)"); continue; } return { ...r, relevance: rel, fallbacks: errs }; }
     catch (e) { if (e.code === "ABORTED" || signal?.aborted) throw e; errs.push(name + ": " + e.message); }
   }
   return { engine: "unavailable", label: "No search engine reachable", organic: [], paa: [], related: [], aiOverview: null, fallbacks: errs };
