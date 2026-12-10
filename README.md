@@ -58,3 +58,14 @@ After the gap scan, every run also does:
 5. **Exports (client-side).** XLSX (About, Keywords, Clusters, Pillars, Blogs, Lead Magnets, Social, Competitors, Landing & Magnet URLs, Rankings) via SheetJS, plus ecosystem CSV, keywords CSV and JSON.
 
 Free-tier guards: per-engine autocomplete cap (`SUGGEST_CAP_PER_ENGINE`, default 110) and 45 s budget, `DISCOVERY_QUERIES` (6) + `RANK_QUERIES` (10) SERP lookups, Bing spacing (`BING_GAP_MS`, 2500), 3-minute cool-down when a search engine shows a bot check, competitor sitemap budget (15 sitemaps / 40 s), social-listening deadline (`SOCIAL_DEADLINE_S`, 270 s) so dashboards always finish inside the 8-minute scan limit.
+
+## Topical Authority planner (`/topical`)
+
+Enter keywords or prompts in three tiers (primary = pillars, secondary, tertiary). For each keyword the server streams (SSE, `GET /api/topical`):
+
+1. **AI answers**: pluggable engines in `server/engines.js` (Grok via the xAI Responses API with the `web_search` tool; Perplexity, OpenAI and Gemini adapters are ready and switch on when their key is set). Cited URLs, named brands, and whether the reference site is mentioned or cited. With no key, the panel is labelled **"AI engine: not connected (fallback)"** and shows an extractive summary of the top-ranking pages.
+2. **Rankings**: top 10–20 via Serper (Google, with People Also Ask) → Brave → Bing HTML → DuckDuckGo HTML. Each result is classified by page type (glossary, how-to, comparison, vendor product page, tutorial, docs, forum, review site, template, case study…), and the top pages are read for headings, length and schema.
+3. **Questions**: Google and Bing autocomplete with question modifiers, plus People Also Ask and related searches when available.
+4. **Strategy**: intent, winning page type and why, content gap versus who ranks and gets cited, recommended title and H2 outline (each H2 carries its source), priority, plus a cluster map with internal links and a whole-set gist. These come from rules over the observed results, or from Grok when `XAI_API_KEY` is set (constrained to the observed URLs).
+
+Exports (XLSX, CSV, JSON) are generated in the browser. Caps: `TOPICAL_MAX_KEYWORDS` (20), `TOPICAL_MAX_PAGE_READS` (80), shared per-IP rate limit.
