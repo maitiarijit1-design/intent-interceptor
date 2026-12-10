@@ -82,6 +82,16 @@ function AiPanel({ ai, brand }) {
   );
 }
 
+function SourceAttempts({ attempts = [], compact }) {
+  if (!attempts.length) return null;
+  const tone = (r) => r === "ok" ? "green" : r === "no key" ? "zinc" : "red";
+  return (
+    <ul className={"space-y-0.5 " + (compact ? "text-[11px]" : "text-xs")} data-testid="source-attempts">
+      {attempts.map((a, i) => <li key={i} className="flex flex-wrap items-center gap-1.5"><Badge tone={tone(a.reason)}>{a.reason}</Badge><span className="font-medium text-zinc-200">{a.source}</span><span className="text-zinc-400">{a.detail}</span></li>)}
+    </ul>
+  );
+}
+
 function KeywordCard({ r, open, onToggle, brand }) {
   const s = r.strategy;
   return (
@@ -121,7 +131,7 @@ function KeywordCard({ r, open, onToggle, brand }) {
           </section>
           <section aria-label="Rankings">
             <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-sky-300">2 · Who ranks ({r.serp.label})</p>
-            {r.serp.fallbacks?.length > 0 && <p className="mb-2 text-[11px] text-amber-300/80">Fallbacks: {r.serp.fallbacks.join(" · ")}</p>}
+            {r.top.length > 0 && r.serp.attempts?.some((a) => a.reason !== "ok") && <div className="mb-2"><p className="text-[11px] text-zinc-500">Sources tried before {r.serp.label}:</p><SourceAttempts attempts={r.serp.attempts.filter((a) => a.reason !== "ok")} compact /></div>}
             {r.top.length ? (
               <div className="overflow-x-auto rounded-xl ring-1 ring-zinc-800">
                 <table className="w-full text-left text-xs">
@@ -134,7 +144,14 @@ function KeywordCard({ r, open, onToggle, brand }) {
                     </tr>))}</tbody>
                 </table>
               </div>
-            ) : <p className="rounded-xl bg-zinc-950 p-3 text-sm text-zinc-400 ring-1 ring-zinc-800">No search engine returned results for this keyword from the server (free engines block automated searches at times). A Serper or Brave key makes this reliable.</p>}
+            ) : (
+              <div className="rounded-xl bg-rose-500/5 p-3 ring-1 ring-rose-500/30" data-testid="rankings-error">
+                <p className="flex items-center gap-1.5 text-sm font-semibold text-rose-200"><XCircle className="h-4 w-4" aria-hidden="true" /> Rankings could not be fetched for "{r.keyword}"</p>
+                <div className="mt-2"><SourceAttempts attempts={r.serp.attempts || []} /></div>
+                {!(r.serp.attempts || []).length && <p className="text-xs text-zinc-400">No search source returned results, and no source details were recorded.</p>}
+                {(r.serp.attempts || []).some((a) => a.reason === "no key" && /Serper/.test(a.source)) && <p className="mt-2 text-xs text-zinc-400">Fix: set <code className="font-mono">SERPER_API_KEY</code> (Google results + People Also Ask) on the server.</p>}
+              </div>
+            )}
             {r.serp.answerBox && <p className="mt-2 text-xs text-zinc-400">Answer box: {r.serp.answerBox.snippet} {r.serp.answerBox.url && <A href={r.serp.answerBox.url}>source</A>}</p>}
           </section>
           <section aria-label="Questions" className="lg:col-span-2">
@@ -301,7 +318,7 @@ export default function TopicalAuthority() {
               <div className="mt-3 h-2 rounded-full bg-zinc-800" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}><div className="h-2 rounded-full bg-indigo-500 transition-all" style={{ width: pct + "%" }} /></div>
               <p className="mt-1 text-right text-xs tabular-nums text-zinc-500">{progress.done}/{total || "–"} keywords</p>
               <ol className="mt-3 space-y-2 text-sm">{STEPS.map((s, i) => <li key={s.id} className="flex items-center gap-2">{steps[i] === "done" ? <CheckCircle2 className="h-4 w-4 text-emerald-400" /> : steps[i] === "active" ? <Loader2 className="h-4 w-4 animate-spin text-indigo-300" /> : <span className="h-4 w-4 rounded-full border border-zinc-700" />}<span className={steps[i] === "pending" ? "text-zinc-500" : "text-zinc-200"}>{s.label}</span></li>)}</ol>
-              {refInfo?.host && <p className="mt-3 text-xs text-zinc-400"><Building2 className="mr-1 inline h-3 w-3" />{refInfo.host}: {refInfo.title || "homepage unreachable"} · {refInfo.urlCount} URLs checked</p>}
+              {refInfo?.host && <p className="mt-3 text-xs text-zinc-400"><Building2 className="mr-1 inline h-3 w-3" />{refInfo.host}: {refInfo.title || (refInfo.urlCount ? "homepage blocked by a bot check" : "homepage unreachable")} · {refInfo.urlCount} URLs checked{refInfo.sitemapSource && refInfo.sitemapSource !== "live sitemap" ? " (" + refInfo.sitemapSource + ")" : ""}</p>}
             </div>
             <div className={card + " min-w-0"}>
               <p className="flex items-center gap-2 text-sm font-semibold"><Terminal className="h-4 w-4 text-zinc-400" />Pipeline log</p>
@@ -321,12 +338,22 @@ export default function TopicalAuthority() {
               {data && <ExportBar data={data} />}
             </div>
 
-            {results.some((r) => !r.top.length) && (
-              <div role="status" className="flex items-start gap-2 rounded-xl bg-amber-500/10 p-3 text-sm text-amber-100 ring-1 ring-amber-500/30" data-testid="serp-warning">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
-                <span><strong className="font-semibold">No usable search results for {results.filter((r) => !r.top.length).length} of {results.length} keywords.</strong> The free engines (Bing, DuckDuckGo, Mojeek) blocked the server or returned decoy results, which were rejected rather than shown. Strategy for those keywords is based on the keyword wording and autocomplete questions only. Setting <code className="font-mono">SERPER_API_KEY</code> (Google results + People Also Ask, free tier) or <code className="font-mono">BRAVE_API_KEY</code> on the server makes rankings reliable.</span>
+            {results.some((r) => !r.top.length) && (() => {
+              const bad = results.filter((r) => !r.top.length);
+              const agg = new Map();
+              bad.forEach((r) => (r.serp.attempts || []).forEach((a) => { const k = a.source + "|" + a.reason; const e = agg.get(k) || { source: a.source, reason: a.reason, detail: a.detail, n: 0 }; e.n++; agg.set(k, e); }));
+              const rows = [...agg.values()].map((a) => ({ ...a, detail: a.detail + " (" + a.n + " keyword" + (a.n === 1 ? "" : "s") + ")" }));
+              return (
+              <div role="alert" className="flex items-start gap-2 rounded-xl bg-rose-500/10 p-3 text-sm text-rose-100 ring-1 ring-rose-500/30" data-testid="serp-warning">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <p><strong className="font-semibold">Rankings could not be fetched for {bad.length} of {results.length} keywords:</strong> {bad.map((r) => '"' + r.keyword + '"').join(", ")}.</p>
+                  <div className="mt-2"><SourceAttempts attempts={rows} /></div>
+                  <p className="mt-2 text-xs text-rose-200/80">Strategy for those keywords uses only the keyword wording and autocomplete questions. Nothing is shown as a ranking unless a source returned on-topic results.</p>
+                </div>
               </div>
-            )}
+              );
+            })()}
             {tab === "gist" && (plan ? (
               <div className="space-y-5" data-testid="gist">
                 <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

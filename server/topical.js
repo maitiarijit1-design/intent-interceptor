@@ -5,6 +5,7 @@ import * as cheerio from "cheerio";
 import { safeFetchText, apiJson, FetchError, assertPublicUrl, BROWSER_UA } from "./net.js";
 import { searchBrave, searchDDG, braveState, toks } from "./free.js";
 import { ENGINES, activeEngines, grokJson } from "./engines.js";
+import FENDRA_SNAPSHOT from "./fendra-sitemap.json" with { type: "json" };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const uniq = (a) => [...new Set(a)];
@@ -53,8 +54,15 @@ async function serpBing(q, { signal, max, uas }) {
 async function serpSerper(q, { signal, max }) {
   const r = await apiJson("https://google.serper.dev/search", { method: "POST", signal, timeout: 15000, headers: { "content-type": "application/json", "x-api-key": process.env.SERPER_API_KEY }, body: JSON.stringify({ q, num: max, gl: process.env.SERP_GL || "us", hl: "en" }) });
   serpState.serper.queries++;
-  if (!r.ok) { serpState.serper.status = r.status === 401 || r.status === 403 ? "auth" : "error"; throw new FetchError("Serper HTTP " + r.status, "HTTP", r.status); }
-  serpState.serper.status = "ok"; const j = r.json || {};
+  if (!r.ok) { const msg = String(r.json?.message || r.json?.error || "").slice(0, 120); serpState.serper.status = r.status === 401 || r.status === 403 ? "auth" : r.status === 429 ? "quota" : "error"; const reason = serpState.serper.status === "auth" ? "key rejected (HTTP " + r.status + ")" : serpState.serper.status === "quota" ? "quota or rate limit (HTTP 429)" : "HTTP " + r.status; throw new FetchError("Serper " + reason + (msg ? ": " + msg : ""), serpState.serper.status.toUpperCase(), r.status); }
+  serpState.serper.status = "ok"; let j = r.json || {};
+  if (max > 10 && (j.organic || []).length < max) {
+    try {
+      const r2 = await apiJson("https://google.serper.dev/search", { method: "POST", signal, timeout: 15000, headers: { "content-type": "application/json", "x-api-key": process.env.SERPER_API_KEY }, body: JSON.stringify({ q, num: 10, page: 2, gl: process.env.SERP_GL || "us", hl: "en" }) });
+      serpState.serper.queries++;
+      if (r2.ok && Array.isArray(r2.json?.organic)) { const seen = new Set((j.organic || []).map((o) => o.link)); j = { ...j, organic: [...(j.organic || []), ...r2.json.organic.filter((o) => !seen.has(o.link))] }; }
+    } catch (e) { if (signal?.aborted) throw e; }
+  }
   const ao = j.aiOverview || j.ai_overview || null;
   return {
     engine: "serper", label: "Google via Serper.dev",
@@ -92,14 +100,30 @@ export function serpRelevance(q, organic) {
   return { share: top.length ? rel / top.length : 0, relevant: rel };
 }
 export async function getSerp(q, { signal, max = 20 }) {
+  const attempts = [];
+  if (!process.env.SERPER_API_KEY) attempts.push({ source: "Serper.dev (Google)", reason: "no key", detail: "SERPER_API_KEY is not set on the server" });
+  else if (serpState.serper.status === "auth") attempts.push({ source: "Serper.dev (Google)", reason: "key rejected", detail: "Serper rejected the API key" });
+  const braveNoKey = !process.env.BRAVE_API_KEY;
   const order = [process.env.SERPER_API_KEY && serpState.serper.status !== "auth" && ["Serper", serpSerper], process.env.BRAVE_API_KEY && braveState.status !== "auth" && ["Brave", serpBrave], ["Bing", (q, o) => serpBing(q, { ...o, uas: [BUA] })], ["Bing mobile", (q, o) => serpBing(q, { ...o, uas: [MUA] })], ["DuckDuckGo", serpDDG], ["Mojeek", serpMojeek]].filter(Boolean);
   const errs = [];
   const minShare = Number(process.env.SERP_MIN_RELEVANCE || 0.4);
   for (const [name, fn] of order) {
-    try { const r = await fn(q, { signal, max }); if (!r.organic.length) { errs.push(name + ": no results"); continue; } const rel = serpRelevance(q, r.organic); if (rel.share < minShare && !/Serper|Brave/.test(name)) { errs.push(name + ": decoy/irrelevant results rejected (" + rel.relevant + " of " + Math.min(10, r.organic.length) + " on-topic)"); continue; } return { ...r, relevance: rel, fallbacks: errs }; }
-    catch (e) { if (e.code === "ABORTED" || signal?.aborted) throw e; errs.push(name + ": " + e.message); }
+    const label = { Serper: "Serper.dev (Google)", Brave: "Brave Search API", Bing: "Bing (HTML)", "Bing mobile": "Bing mobile (HTML)", DuckDuckGo: "DuckDuckGo (HTML)", Mojeek: "Mojeek (HTML)" }[name] || name;
+    try {
+      const r = await fn(q, { signal, max });
+      if (!r.organic.length) { errs.push(name + ": 0 results"); attempts.push({ source: label, reason: "0 results", detail: "the source answered but listed no organic results" }); continue; }
+      const rel = serpRelevance(q, r.organic);
+      if (rel.share < minShare && !/Serper|Brave/.test(name)) { errs.push(name + ": decoy/irrelevant results rejected (" + rel.relevant + " of " + Math.min(10, r.organic.length) + " on-topic)"); attempts.push({ source: label, reason: "irrelevant results rejected", detail: "only " + rel.relevant + " of " + Math.min(10, r.organic.length) + " results were about the keyword (bot decoy page)" }); continue; }
+      return { ...r, relevance: rel, fallbacks: errs, attempts: [...attempts, { source: label, reason: "ok", detail: r.organic.length + " results" }] };
+    } catch (e) {
+      if (e.code === "ABORTED" || signal?.aborted) throw e;
+      const m = String(e.message || "");
+      const reason = /429|quota|rate limit/i.test(m) || e.code === "RATE_LIMITED" ? "quota / rate limit" : /key rejected|401|403|auth/i.test(m) || e.code === "AUTH" ? "key rejected" : /bot|blocked|captcha|empty results/i.test(m) || e.code === "BLOCKED" ? "blocked" : /timed out|timeout/i.test(m) ? "timed out" : "error";
+      errs.push(name + ": " + m); attempts.push({ source: label, reason, detail: m.slice(0, 160) });
+    }
   }
-  return { engine: "unavailable", label: "No search engine reachable", organic: [], paa: [], related: [], aiOverview: null, fallbacks: errs };
+  if (braveNoKey) attempts.push({ source: "Brave Search API", reason: "no key", detail: "BRAVE_API_KEY is not set on the server" });
+  return { engine: "unavailable", label: "No search engine reachable", organic: [], paa: [], related: [], aiOverview: null, fallbacks: errs, attempts };
 }
 
 /* ================= Autocomplete (Google + Bing suggest) ================= */
@@ -357,10 +381,12 @@ export async function referenceProfile(input, { signal, log }) {
     prof.h1 = $("h1").map((_, e) => clean($(e).text())).get().filter(Boolean).slice(0, 3); prof.h2 = $("h2").map((_, e) => clean($(e).text())).get().filter((x) => x && x.length < 120).slice(0, 20);
     $("a[href]").each((_, a) => { try { const u = new URL($(a).attr("href"), "https://" + host + "/"); if (hostOf(u.href).endsWith(host)) prof.urls.push({ url: u.href.split("#")[0], text: clean($(a).text()).slice(0, 80) }); } catch {} });
   } catch (e) { log?.("   ⚠ Reference homepage: " + e.message, "warn"); }
-  const locs = [];
+  const locs = []; const smErrors = [];
   for (const sm of ["https://" + host + "/sitemap.xml", "https://" + host + "/sitemap_index.xml"]) {
-    try { const { text } = await safeFetchText(sm, { signal, timeout: 10000, accept: "application/xml,text/xml", ua: BROWSER_UA }); const l = [...text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((m) => m[1]); if (/<sitemapindex/i.test(text)) { for (const child of l.slice(0, 8)) { try { const r = await safeFetchText(child, { signal, timeout: 10000, ua: BROWSER_UA }); locs.push(...[...r.text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((m) => m[1])); } catch {} } } else locs.push(...l); if (locs.length) break; } catch {}
+    try { const { text } = await safeFetchText(sm, { signal, timeout: 10000, accept: "application/xml,text/xml", ua: BROWSER_UA }); const l = [...text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((m) => m[1]); if (/<sitemapindex/i.test(text)) { for (const child of l.slice(0, 8)) { try { const r = await safeFetchText(child, { signal, timeout: 10000, ua: BROWSER_UA }); locs.push(...[...r.text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((m) => m[1])); } catch (e) { smErrors.push(sm.replace("https://" + host, "") + ": " + e.message); } } } else locs.push(...l); if (locs.length) break; } catch (e) { smErrors.push(sm.replace("https://" + host, "") + ": " + e.message); }
   }
+  if (!locs.length && prof.root === "fendra.com") { locs.push(...FENDRA_SNAPSHOT.urls); prof.sitemapSource = "bundled snapshot of fendra.com/sitemap.xml (" + FENDRA_SNAPSHOT.captured + "), live sitemap not reachable from this server" + (smErrors.length ? ": " + smErrors.join("; ") : ""); }
+  else prof.sitemapSource = locs.length ? "live sitemap" : "none" + (smErrors.length ? " (" + smErrors.join("; ") + ")" : "");
   const seen = new Set(); prof.urls = [...prof.urls, ...locs.map((u) => ({ url: u, text: "" }))].filter((x) => !seen.has(x.url) && seen.add(x.url)).slice(0, 2000);
   prof.urlCount = prof.urls.length;
   return prof;
@@ -375,7 +401,7 @@ export async function analyzeKeyword({ keyword, tier }, { signal, log, ref, max 
   const t0 = Date.now();
   const [serp, qs] = await Promise.all([getSerp(keyword, { signal, max }), questionsFor(keyword, { signal })]);
   if (serp.fallbacks?.length) log("   ↪ \"" + keyword + "\" search fallbacks: " + serp.fallbacks.join(" · ").slice(0, 220), "warn");
-  const organic = serp.organic.map((o, i) => ({ pos: i + 1, ...o, domain: hostOf(o.url) })).filter((o) => o.domain);
+  const organic = serp.organic.map((o, i) => ({ ...o, pos: i + 1, domain: hostOf(o.url) })).filter((o) => o.domain);
   const n = Math.max(0, Math.min(readN, budget.left())); budget.take(n);
   const pages = await pool(organic.slice(0, n), 4, async (o) => ({ ...o, page: await readPage(o.url, { signal }) }));
   const pageBy = new Map(pages.map((p) => [p.url, p.page]));
@@ -406,7 +432,7 @@ export async function analyzeKeyword({ keyword, tier }, { signal, log, ref, max 
       if (j && j.pageType && Array.isArray(j.outline) && j.outline.length >= 3) strategy = { ...strategy, mode: "grok", intent: j.intent || intent, pageType: j.pageType, why: j.why || rec.why, title: j.title || outline.title, outline: j.outline.slice(0, 12).map((o) => ({ h2: String(o.h2 || ""), basis: String(o.basis || ""), urls: (o.urls || []).filter((u) => allowed.has(u)) })), gap: Array.isArray(j.gap) && j.gap.length ? [...gap.slice(0, 3), ...j.gap.slice(0, 5).map((x) => ({ kind: String(x.kind || "ai"), text: String(x.text || "") }))] : gap, rulesDraft: { pageType: rec.type, why: rec.why } };
     } catch (e) { if (signal?.aborted) throw e; log("   ⚠ Grok strategy failed (" + String(e.message).slice(0, 80) + "); using rule-based strategy", "warn"); }
   }
-  return { keyword, tier, ms: Date.now() - t0, serp: { engine: serp.engine, label: serp.label, fallbacks: serp.fallbacks || [], answerBox: serp.answerBox || null, related: serp.related.slice(0, 12) }, top, typeShares: Object.fromEntries(Object.entries(shares).map(([k, v]) => [k, Math.round(v * 100)])), paa: serp.paa, questions: qs.questions, expansions: qs.expansions, ai, themes: themes.slice(0, 12), refMatches, strategy };
+  return { keyword, tier, ms: Date.now() - t0, serp: { engine: serp.engine, label: serp.label, fallbacks: serp.fallbacks || [], attempts: serp.attempts || [], answerBox: serp.answerBox || null, related: serp.related.slice(0, 12) }, top, typeShares: Object.fromEntries(Object.entries(shares).map(([k, v]) => [k, Math.round(v * 100)])), paa: serp.paa, questions: qs.questions, expansions: qs.expansions, ai, themes: themes.slice(0, 12), refMatches, strategy };
 }
 
 /* ================= Clusters + whole-set plan ================= */

@@ -324,8 +324,8 @@ app.get("/api/topical", async (req, res) => {
     send("step", { id: 1, state: "active" });
     let ref = { host: "", brand: "", urls: [], urlCount: 0 };
     const refIn = String(req.query.ref || "").trim();
-    if (refIn) { try { ref = await TA.referenceProfile(refIn, { signal, log }); log("📌 Reference site " + ref.host + ": " + (ref.ok ? "\"" + ref.title.slice(0, 80) + "\"" : "homepage unreachable") + " · " + ref.urlCount + " URLs to check for existing coverage"); } catch (e) { log("   ⚠ Reference site skipped: " + e.message, "warn"); } }
-    send("ref", { host: ref.host, brand: ref.brand, title: ref.title || "", desc: ref.desc || "", urlCount: ref.urlCount || 0, ok: !!ref.ok });
+    if (refIn) { try { ref = await TA.referenceProfile(refIn, { signal, log }); log("📌 Reference site " + ref.host + ": " + (ref.ok ? "\"" + ref.title.slice(0, 80) + "\"" : "homepage blocked by a bot check") + " · " + ref.urlCount + " URLs to check for existing coverage (" + (ref.sitemapSource || "n/a") + ")"); } catch (e) { log("   ⚠ Reference site skipped: " + e.message, "warn"); } }
+    send("ref", { host: ref.host, brand: ref.brand, title: ref.title || "", desc: ref.desc || "", urlCount: ref.urlCount || 0, ok: !!ref.ok, sitemapSource: ref.sitemapSource || "" });
     send("step", { id: 1, state: "done" }); send("step", { id: 2, state: "active" });
     let reads = Number(process.env.TOPICAL_MAX_PAGE_READS || 80); const budget = { left: () => reads, take: (n) => { reads -= n; } };
     const results = []; let done = 0;
