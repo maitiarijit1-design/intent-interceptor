@@ -321,6 +321,12 @@ export default function TopicalAuthority() {
               {data && <ExportBar data={data} />}
             </div>
 
+            {results.some((r) => !r.top.length) && (
+              <div role="status" className="flex items-start gap-2 rounded-xl bg-amber-500/10 p-3 text-sm text-amber-100 ring-1 ring-amber-500/30" data-testid="serp-warning">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+                <span><strong className="font-semibold">No usable search results for {results.filter((r) => !r.top.length).length} of {results.length} keywords.</strong> The free engines (Bing, DuckDuckGo, Mojeek) blocked the server or returned decoy results, which were rejected rather than shown. Strategy for those keywords is based on the keyword wording and autocomplete questions only. Setting <code className="font-mono">SERPER_API_KEY</code> (Google results + People Also Ask, free tier) or <code className="font-mono">BRAVE_API_KEY</code> on the server makes rankings reliable.</span>
+              </div>
+            )}
             {tab === "gist" && (plan ? (
               <div className="space-y-5" data-testid="gist">
                 <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
